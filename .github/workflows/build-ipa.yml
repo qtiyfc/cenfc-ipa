@@ -1,0 +1,69 @@
+name: Build CENFC IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-simulator-ipa:
+    # 无需签名证书：直接从官方 2.2.0 标签下载源码，产出模拟器可用的 IPA
+    runs-on: macos-26
+    timeout-minutes: 60
+
+    steps:
+      - name: Download CoreExtendedNFC 2.2.0 source
+        run: |
+          set -euo pipefail
+          curl -fL -o source.zip \
+            https://github.com/Lakr233/CoreExtendedNFC/archive/refs/tags/2.2.0.zip
+          unzip -q source.zip
+          mv CoreExtendedNFC-2.2.0 src
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Generate BuildInfo
+        working-directory: src
+        run: ./Scripts/generate-build-info.sh "$GITHUB_WORKSPACE/src/Example"
+
+      - name: Select iOS Simulator
+        id: simulator
+        working-directory: src
+        run: echo "destination=$(./Scripts/select-ios-simulator.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Build CENFC (unsigned, Release)
+        working-directory: src
+        run: |
+          xcodebuild \
+            -project Example/CENFC.xcodeproj \
+            -scheme CENFC \
+            -configuration Release \
+            -destination '${{ steps.simulator.outputs.destination }}' \
+            -derivedDataPath "$GITHUB_WORKSPACE/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            build
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP="$(find "$GITHUB_WORKSPACE/DerivedData/Build/Products" -type d -name CENFC.app | head -n 1)"
+          if [ -z "$APP" ]; then
+            echo "CENFC.app not found" >&2
+            exit 1
+          fi
+          rm -rf Payload CENFC-simulator.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/CENFC.app
+          zip -qry CENFC-simulator.ipa Payload
+          ls -lh CENFC-simulator.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: CENFC-simulator-ipa
+          path: CENFC-simulator.ipa
+          if-no-files-found: error
